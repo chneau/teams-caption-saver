@@ -16,7 +16,25 @@ import type {
 		ATTENDEE_INTERVAL: 30000,
 		AUTO_ENABLE_DEBOUNCE: 4000,
 		BUTTON_CLICK_DELAY: 400,
+		// Teams re-renders its call toolbar (and hides it behind menus/dialogs),
+		// so absence of the leave button for a poll or two is not a hangup.
+		MEETING_END_GRACE: 20000,
 	};
+
+	const ENDED_SCREEN_SELECTOR = [
+		"[data-tid='call-ended-screen']",
+		"[data-tid='call-ended-rating-screen']",
+		"[data-tid='meeting-ended']",
+		"[data-tid='call-end-survey']",
+		"[data-tid='post-call-survey']",
+		"[data-tid='call-rating-screen']",
+	].join(",");
+
+	// Teams renders its context menus/overflow menus in portals. While one is
+	// open the call controls can be hidden from the DOM, which used to look
+	// like the meeting had ended.
+	const OPEN_MENU_SELECTOR =
+		"[role='menu'], [role='listbox'], [data-tid*='context-menu']";
 
 	const SELECTORS = {
 		CAPTIONS_RENDERER:
@@ -307,37 +325,36 @@ import type {
 		};
 	}
 
-	let wasInMeeting = false;
+	let meetingEndPendingSince: number | null = null;
+
+	function isVisible(el: Element | null): boolean {
+		return Boolean((el as HTMLElement | null)?.getClientRects().length);
+	}
+
+	function isUiMenuOpen(): boolean {
+		for (const el of document.querySelectorAll(OPEN_MENU_SELECTOR)) {
+			// Ignore stale/hidden menus left in the DOM.
+			if (isVisible(el)) return true;
+		}
+		return false;
+	}
 
 	function isUserInMeeting(): boolean {
-		const callEndedScreen = document.querySelector(
-			"[data-tid='call-ended-screen'], [data-tid='call-ended-rating-screen'], [data-tid='meeting-ended'], [data-tid='call-end-survey'], [data-tid='post-call-survey'], [data-tid='call-rating-screen']",
-		);
-		if (callEndedScreen) {
-			return false;
-		}
+		// An explicit "you left / meeting ended" screen always wins.
+		if (document.querySelector(ENDED_SCREEN_SELECTOR)) return false;
 
-		const leaveBtn = document.querySelector(SELECTORS.LEAVE_BUTTONS);
-		return Boolean(leaveBtn);
+		// Any of these is positive evidence that the call is still up. The
+		// leave button alone is flaky: opening any Teams menu can temporarily
+		// hide or unmount it, which previously finalized live meetings.
+		if (isVisible(document.querySelector(SELECTORS.LEAVE_BUTTONS))) return true;
+		if (isVisible(findCaptionContainer())) return true;
+		return isVisible(
+			document.querySelector(SELECTORS.MEETING_TITLE.join(", ")),
+		);
 	}
 
 	function parseCaptions(): void {
-		const inMeeting = isUserInMeeting();
-
-		if (!inMeeting) {
-			if (
-				wasInMeeting &&
-				isMeetingActive &&
-				!isFinalized &&
-				transcriptArray.length > 0
-			) {
-				wasInMeeting = false;
-				flushToBackground(true);
-			}
-			return;
-		}
-
-		wasInMeeting = true;
+		if (!isUserInMeeting()) return;
 
 		const container = findCaptionContainer();
 		if (!container) return;
@@ -426,13 +443,17 @@ import type {
 	// Auto-enable live captions
 	function tryAutoEnableCaptions(): void {
 		if (!isUserInMeeting()) return;
+		// Never fight the user while they have a Teams menu open.
+		if (isUiMenuOpen()) return;
 
 		const now = Date.now();
 		if (now - autoEnableAttempted < TIMING.AUTO_ENABLE_DEBOUNCE) return;
 		autoEnableAttempted = now;
 
-		const activeLines = findCaptionLines();
-		if (activeLines.length > 0) return; // Already on
+		// Captions panel already open → nothing to enable. Checking for the
+		// panel (not just visible lines) avoids clicking the More menu during
+		// a lull or while the user is interacting with captions.
+		if (findCaptionContainer()) return;
 
 		const moreBtn = document.querySelector<HTMLButtonElement>(
 			SELECTORS.MORE_BUTTON,
@@ -489,27 +510,47 @@ import type {
 	}
 
 	function checkMeetingActive(): void {
-		const inMeeting = isUserInMeeting();
+		if (isUserInMeeting()) {
+			meetingEndPendingSince = null;
+			syncCaptionObserver();
+			return;
+		}
 
-		if (wasInMeeting && !inMeeting) {
-			wasInMeeting = false;
+		const hasUnsavedTranscript =
+			isMeetingActive && !isFinalized && transcriptArray.length > 0;
+
+		if (!hasUnsavedTranscript) {
+			meetingEndPendingSince = null;
 			if (captionObserver) {
 				captionObserver.disconnect();
 				captionObserver = null;
 			}
 			observedContainer = null;
-			if (isMeetingActive && !isFinalized && transcriptArray.length > 0) {
-				flushToBackground(true);
-			}
 			return;
 		}
 
-		if (!inMeeting) {
+		// An open Teams menu can temporarily detach the call controls from the
+		// DOM. Treat that as a pause, never as a hangup.
+		if (isUiMenuOpen()) {
+			meetingEndPendingSince = null;
 			return;
 		}
 
-		wasInMeeting = true;
-		syncCaptionObserver();
+		// An explicit end screen ends the session immediately; otherwise the
+		// meeting UI must stay missing for the full grace period.
+		const now = Date.now();
+		if (!document.querySelector(ENDED_SCREEN_SELECTOR)) {
+			if (meetingEndPendingSince === null) meetingEndPendingSince = now;
+			if (now - meetingEndPendingSince < TIMING.MEETING_END_GRACE) return;
+		}
+
+		meetingEndPendingSince = null;
+		if (captionObserver) {
+			captionObserver.disconnect();
+			captionObserver = null;
+		}
+		observedContainer = null;
+		flushToBackground(true);
 	}
 
 	// Initializing observers and loops
@@ -611,7 +652,6 @@ import type {
 			const target = e.target as HTMLElement | null;
 			if (target?.closest(SELECTORS.LEAVE_BUTTONS)) {
 				if (isMeetingActive && !isFinalized && transcriptArray.length > 0) {
-					wasInMeeting = false;
 					setTimeout(() => flushToBackground(true), 200);
 				}
 			}

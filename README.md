@@ -77,6 +77,17 @@ Stream recording transcripts.
 
 ## Installation Guide
 
+### Quick install (Windows, PowerShell)
+
+Downloads the latest release and unpacks it for you:
+
+```powershell
+Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
+irm https://raw.githubusercontent.com/chneau/teams-caption-saver/master/scripts/install.ps1 | iex
+```
+
+Then load the printed folder as an unpacked extension (see below).
+
 ### Option A: Install from GitHub Releases (Recommended for Users)
 
 1. Go to the

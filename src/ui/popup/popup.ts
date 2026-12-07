@@ -19,6 +19,14 @@ let allMeetings: MeetingMetadata[] = [];
 let pendingDeleteTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingDeletedMeeting: MeetingMetadata | null = null;
 
+// Live meetings flush at least every 2.5s. A pause longer than this usually
+// means the Teams tab is throttled (popup open, tab in background, ...), not
+// that the call ended — so use generous slack before showing anything stale.
+const LIVE_STALE_MS = 30000;
+// Only true crash recovery: abandon a "live" record after minutes without any
+// flush, never after a transient pause while the meeting is still running.
+const ABANDONED_LIVE_MS = 180000;
+
 function highlightText(text: string, query: string): string {
 	if (!query) return escapeHtml(text);
 	const escapedText = escapeHtml(text);
@@ -37,7 +45,7 @@ function updateLiveBanner(): void {
 	if (!banner || !bannerText) return;
 
 	const liveMeeting = allMeetings.find(
-		(m) => m.status === "live" && Date.now() - m.lastFlush < 6000,
+		(m) => m.status === "live" && Date.now() - m.lastFlush < LIVE_STALE_MS,
 	);
 
 	if (liveMeeting) {
@@ -236,7 +244,7 @@ async function refreshData(): Promise<void> {
 	const latestMeetings = await getAllMeetings();
 	const now = Date.now();
 	for (const m of latestMeetings) {
-		if (m.status === "live" && now - m.lastFlush > 6000) {
+		if (m.status === "live" && now - m.lastFlush > ABANDONED_LIVE_MS) {
 			m.status = "complete";
 			m.endedAt = m.lastFlush;
 			updateMeetingStatus(m.id, "complete").catch(() => {});
@@ -278,7 +286,7 @@ async function init(): Promise<void> {
 		.getElementById("btn-live-banner-view")
 		?.addEventListener("click", () => {
 			const liveMeeting = allMeetings.find(
-				(m) => m.status === "live" && Date.now() - m.lastFlush < 15000,
+				(m) => m.status === "live" && Date.now() - m.lastFlush < LIVE_STALE_MS,
 			);
 			chrome.runtime.sendMessage({
 				action: "open_viewer",
