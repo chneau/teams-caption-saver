@@ -84,7 +84,6 @@ copies that path to your clipboard and opens the browser's extensions page.
 Enable **Developer mode**, click **Load unpacked**, then paste the path.
 
 ```powershell
-Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
 irm https://raw.githubusercontent.com/chneau/teams-caption-saver/master/scripts/install.ps1 | iex
 ```
 
