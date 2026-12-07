@@ -76,8 +76,23 @@ Write-Host ""
 
 if ($browserExe) {
 	try {
-		Start-Process -FilePath $browserExe -ArgumentList "chrome://extensions/"
-		Write-Host "Opening $browserExe ..." -ForegroundColor Cyan
+		# Passing chrome://extensions as an argument is ignored by Chromium, so
+		# open the browser, focus the address bar and type the URL instead.
+		$extensionsUrl = if ($browserExe -match "msedge\.exe$") {
+			"edge://extensions"
+		} elseif ($browserExe -match "brave\.exe$") {
+			"brave://extensions"
+		} else {
+			"chrome://extensions"
+		}
+
+		Add-Type -AssemblyName System.Windows.Forms
+		Start-Process -FilePath $browserExe
+		Start-Sleep -Milliseconds 1200
+		[System.Windows.Forms.SendKeys]::SendWait("^l")
+		Start-Sleep -Milliseconds 200
+		[System.Windows.Forms.SendKeys]::SendWait("$extensionsUrl{ENTER}")
+		Write-Host "Opening $extensionsUrl in $browserExe ..." -ForegroundColor Cyan
 		return
 	} catch {
 		# Fall through to the manual instructions below.
