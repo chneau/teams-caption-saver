@@ -77,7 +77,7 @@ Write-Host ""
 if ($browserExe) {
 	try {
 		# Passing chrome://extensions as an argument is ignored by Chromium, so
-		# open the browser, focus the address bar and type the URL instead.
+		# open a fresh window, make sure it has focus and type the URL instead.
 		$extensionsUrl = if ($browserExe -match "msedge\.exe$") {
 			"edge://extensions"
 		} elseif ($browserExe -match "brave\.exe$") {
@@ -87,14 +87,55 @@ if ($browserExe) {
 		}
 
 		Add-Type -AssemblyName System.Windows.Forms
-		Start-Process -FilePath $browserExe
-		Start-Sleep -Milliseconds 1200
+		try {
+			Add-Type -Namespace InstallerNative -Name Win32 -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+'@
+		} catch {
+			# Activation helpers unavailable; plain SendKeys still runs below.
+		}
+		try {
+			Add-Type -AssemblyName Microsoft.VisualBasic
+		} catch {
+			# AppActivate fallback unavailable.
+		}
+
+		Start-Process -FilePath $browserExe -ArgumentList "--new-window", "about:blank"
+
+		# Wait for the new browser window, then force it to the foreground so
+		# SendKeys cannot type the URL into the terminal that ran the script.
+		$browserName = [System.IO.Path]::GetFileNameWithoutExtension($browserExe)
+		$browserProc = $null
+		for ($i = 0; $i -lt 40; $i++) {
+			Start-Sleep -Milliseconds 250
+			$browserProc = Get-Process -Name $browserName -ErrorAction SilentlyContinue |
+				Where-Object { $_.MainWindowHandle -ne 0 } |
+				Select-Object -First 1
+			if ($browserProc) { break }
+		}
+
+		if (-not $browserProc) {
+			throw "No $browserName window appeared, so the address bar cannot be focused."
+		}
+
+		$hwnd = $browserProc.MainWindowHandle
+		try {
+			[InstallerNative.Win32]::ShowWindow($hwnd, 9) | Out-Null # SW_RESTORE
+			[InstallerNative.Win32]::SetForegroundWindow($hwnd) | Out-Null
+		} catch {}
+		try {
+			[Microsoft.VisualBasic.Interaction]::AppActivate($browserProc.Id) | Out-Null
+		} catch {}
+		Start-Sleep -Milliseconds 500
+
 		[System.Windows.Forms.SendKeys]::SendWait("^l")
-		Start-Sleep -Milliseconds 200
+		Start-Sleep -Milliseconds 250
 		[System.Windows.Forms.SendKeys]::SendWait("$extensionsUrl{ENTER}")
 		Write-Host "Opening $extensionsUrl in $browserExe ..." -ForegroundColor Cyan
 		return
 	} catch {
+		Write-Host "Could not open the extensions page automatically: $($_.Exception.Message)" -ForegroundColor DarkYellow
 		# Fall through to the manual instructions below.
 	}
 }
